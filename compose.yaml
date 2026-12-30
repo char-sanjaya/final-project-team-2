@@ -1,0 +1,9 @@
+services:
+  donation-service:
+    build: .
+    container_name: donation-service
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-8083}:${PORT:-8083}"
+    restart: unless-stopped

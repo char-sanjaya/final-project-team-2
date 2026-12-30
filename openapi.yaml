@@ -1,0 +1,280 @@
+openapi: 3.0.3
+info:
+  title: Donation Service API
+  version: 1.0.0
+  description: Donation service for goods and money donations. Authenticated endpoints require a Bearer token.
+servers:
+  - url: http://localhost:8083
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    DonationID:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+    GoodsDonationInput:
+      type: object
+      required: [organization_id, need_id, drop_off_location_id, quantity, scheduled_delivery_at]
+      properties:
+        organization_id:
+          type: string
+          description: ID of the receiving organization; used to enforce organization access.
+        need_id:
+          type: string
+        drop_off_location_id:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        scheduled_delivery_at:
+          type: string
+          format: date-time
+        notes:
+          type: string
+    GoodsDonation:
+      allOf:
+        - $ref: '#/components/schemas/GoodsDonationInput'
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            donor_id:
+              type: string
+            status:
+              type: string
+              enum: [pending, verified, rejected, cancelled]
+            verification_notes:
+              type: string
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+    MoneyDonationInput:
+      type: object
+      required: [organization_id, amount]
+      properties:
+        organization_id:
+          type: string
+        amount:
+          type: integer
+          minimum: 1
+          description: Amount in IDR.
+        message:
+          type: string
+    MoneyDonation:
+      allOf:
+        - $ref: '#/components/schemas/MoneyDonationInput'
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            donor_id:
+              type: string
+            external_id:
+              type: string
+            invoice_url:
+              type: string
+              format: uri
+            status:
+              type: string
+              enum: [pending, paid, expired]
+            expires_at:
+              type: string
+              format: date-time
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      security: []
+      summary: Readiness check including PostgreSQL connectivity
+      responses:
+        '200':
+          description: Service is ready
+        '503':
+          description: Database unavailable
+  /goods-donations:
+    post:
+      summary: Create a goods donation (donor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoodsDonationInput'
+      responses:
+        '201':
+          description: Donation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoodsDonation'
+        '400':
+          description: Invalid input
+    get:
+      summary: List goods donations for the authenticated donor or organization
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [pending, verified, rejected, cancelled]
+      responses:
+        '200':
+          description: Donation list
+  /goods-donations/{id}:
+    get:
+      summary: Get a goods donation owned by the donor or addressed to the organization
+      parameters:
+        - $ref: '#/components/parameters/DonationID'
+      responses:
+        '200':
+          description: Donation details
+        '404':
+          description: Donation not found for this actor
+  /goods-donations/{id}/cancel:
+    patch:
+      summary: Cancel an owned pending goods donation (donor)
+      parameters:
+        - $ref: '#/components/parameters/DonationID'
+      responses:
+        '200':
+          description: Donation cancelled
+        '409':
+          description: Donation is no longer pending
+  /goods-donations/{id}/verify:
+    patch:
+      summary: Verify or reject a goods donation addressed to the organization
+      parameters:
+        - $ref: '#/components/parameters/DonationID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [verified, rejected]
+                notes:
+                  type: string
+      responses:
+        '200':
+          description: Donation status updated
+        '409':
+          description: Donation is no longer pending
+  /money-donations:
+    post:
+      summary: Create a money donation and Xendit invoice (donor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoneyDonationInput'
+      responses:
+        '201':
+          description: Donation and invoice created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MoneyDonation'
+        '502':
+          description: Payment provider error
+    get:
+      summary: List money donations for the authenticated donor or organization
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [pending, paid, expired]
+      responses:
+        '200':
+          description: Donation list
+  /money-donations/{id}:
+    get:
+      summary: Get a money donation owned by the donor or addressed to the organization
+      parameters:
+        - $ref: '#/components/parameters/DonationID'
+      responses:
+        '200':
+          description: Donation details and invoice URL
+        '404':
+          description: Donation not found for this actor
+  /donations/summary:
+    get:
+      summary: Get paid money total and verified goods totals by need (organization)
+      responses:
+        '200':
+          description: Organization donation summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organization_id:
+                    type: string
+                  total_paid:
+                    type: integer
+                    description: Sum of paid money donations in IDR.
+                  goods_by_need:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        need_id:
+                          type: string
+                        verified_quantity:
+                          type: integer
+  /payments/webhook:
+    post:
+      security: []
+      summary: Xendit payment callback; authenticated by x-callback-token
+      parameters:
+        - in: header
+          name: x-callback-token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_id, status]
+              properties:
+                external_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [PAID, EXPIRED]
+      responses:
+        '200':
+          description: Callback processed or already processed
+        '401':
+          description: Invalid callback token
