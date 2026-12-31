@@ -6,7 +6,7 @@ Go REST microservice for goods and money donations. The API follows the endpoint
 
 - Go 1.22+ (local run), or Docker with Compose
 - PostgreSQL reachable from the service
-- Xendit secret API key and callback verification token
+- Midtrans Server Key
 
 ## Configure and run
 
@@ -26,17 +26,19 @@ Open Swagger UI at [http://localhost:8083/swagger/](http://localhost:8083/swagge
 
 All donation endpoints require `Authorization: Bearer <token>`. Configure JSON maps from actor IDs to unique tokens in `DONOR_TOKENS_JSON` and `ORGANIZATION_TOKENS_JSON`. The token determines both role and actor ID; list, detail, cancel, and verification operations are scoped to that actor. Keep real tokens in `.env` or a secret manager, never in source control.
 
-`GET /healthz`, Swagger UI/spec, and the Xendit callback endpoint do not use bearer auth. The callback validates `x-callback-token` against `XENDIT_CALLBACK_TOKEN`.
+`GET /healthz`, Swagger UI/spec, and the Midtrans payment notification endpoint do not use bearer auth. The callback validates Midtrans' `signature_key` using `MIDTRANS_SERVER_KEY`. Configure Midtrans HTTP notifications to call `POST /payments/webhook`.
 
 ## Endpoints
 
 - Goods: create, list by optional `status`, view own/recipient details, cancel while pending, and organization verify/reject while pending.
-- Money: create a Xendit invoice, list/filter and view own/recipient donations.
+- Money: create a Midtrans Snap transaction, list/filter and view own/recipient donations.
 - Summary: organization-scoped total of paid money donations plus verified goods quantities grouped by `need_id`.
-- Payments: Xendit callback updates pending donations to paid or expired.
+- Payments: verified Midtrans notifications update pending donations to paid or expired.
 - Expiration: a five-minute worker expires overdue pending invoices. To notify the donor, configure `NOTIFICATION_WEBHOOK_URL`; it receives `money_donation.expired` with `donor_id` and `donation_id`. Without this integration the worker logs that the notification was not sent.
 
 Money donations currently have organization-level attribution; the supplied contract does not include `need_id` for money donations, so their paid totals cannot be split by need.
+
+The default `MIDTRANS_API_URL` uses the Midtrans sandbox. Set it to `https://app.midtrans.com` for production and use the matching production Server Key. Snap payment sessions expire after 24 hours.
 
 ## Example requests
 

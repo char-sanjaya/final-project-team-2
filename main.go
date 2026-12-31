@@ -38,13 +38,12 @@ func main() {
 	}
 
 	app := &application{
-		db:              db,
-		auth:            cfg.auth,
-		xenditAPIKey:    cfg.xenditAPIKey,
-		xenditAPIURL:    cfg.xenditAPIURL,
-		callbackToken:   cfg.callbackToken,
-		notificationURL: cfg.notificationURL,
-		httpClient:      &http.Client{Timeout: 15 * time.Second},
+		db:                db,
+		auth:              cfg.auth,
+		midtransServerKey: cfg.midtransServerKey,
+		midtransAPIURL:    cfg.midtransAPIURL,
+		notificationURL:   cfg.notificationURL,
+		httpClient:        &http.Client{Timeout: 15 * time.Second},
 	}
 	mux := http.NewServeMux()
 	app.routes(mux)

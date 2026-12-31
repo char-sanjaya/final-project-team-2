@@ -10,41 +10,38 @@ import (
 )
 
 type config struct {
-	port            string
-	databaseURL     string
-	xenditAPIKey    string
-	xenditAPIURL    string
-	callbackToken   string
-	notificationURL string
-	auth            map[string]identity
+	port              string
+	databaseURL       string
+	midtransServerKey string
+	midtransAPIURL    string
+	notificationURL   string
+	auth              map[string]identity
 }
 
 func loadConfig() (config, error) {
 	cfg := config{
-		port:            envOr("PORT", "8083"),
-		databaseURL:     strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		xenditAPIKey:    strings.TrimSpace(os.Getenv("XENDIT_API_KEY")),
-		xenditAPIURL:    strings.TrimRight(envOr("XENDIT_API_URL", "https://api.xendit.co"), "/"),
-		callbackToken:   strings.TrimSpace(os.Getenv("XENDIT_CALLBACK_TOKEN")),
-		notificationURL: strings.TrimSpace(os.Getenv("NOTIFICATION_WEBHOOK_URL")),
-		auth:            make(map[string]identity),
+		port:              envOr("PORT", "8083"),
+		databaseURL:       strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		midtransServerKey: strings.TrimSpace(os.Getenv("MIDTRANS_SERVER_KEY")),
+		midtransAPIURL:    strings.TrimRight(envOr("MIDTRANS_API_URL", "https://app.sandbox.midtrans.com"), "/"),
+		notificationURL:   strings.TrimSpace(os.Getenv("NOTIFICATION_WEBHOOK_URL")),
+		auth:              make(map[string]identity),
 	}
 	required := []struct {
 		name  string
 		value string
 	}{
 		{"DATABASE_URL", cfg.databaseURL},
-		{"XENDIT_API_KEY", cfg.xenditAPIKey},
-		{"XENDIT_CALLBACK_TOKEN", cfg.callbackToken},
+		{"MIDTRANS_SERVER_KEY", cfg.midtransServerKey},
 	}
 	for _, item := range required {
 		if item.value == "" {
 			return config{}, fmt.Errorf("%s must be set", item.name)
 		}
 	}
-	xenditURL, err := url.Parse(cfg.xenditAPIURL)
-	if err != nil || xenditURL.Host == "" || (xenditURL.Scheme != "http" && xenditURL.Scheme != "https") {
-		return config{}, fmt.Errorf("XENDIT_API_URL must be an HTTP(S) URL")
+	midtransURL, err := url.Parse(cfg.midtransAPIURL)
+	if err != nil || midtransURL.Host == "" || (midtransURL.Scheme != "http" && midtransURL.Scheme != "https") {
+		return config{}, fmt.Errorf("MIDTRANS_API_URL must be an HTTP(S) URL")
 	}
 	if cfg.notificationURL != "" {
 		u, err := url.ParseRequestURI(cfg.notificationURL)

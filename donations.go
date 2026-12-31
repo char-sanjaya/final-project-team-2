@@ -12,13 +12,12 @@ import (
 )
 
 type application struct {
-	db              *sql.DB
-	auth            map[string]identity
-	xenditAPIKey    string
-	xenditAPIURL    string
-	callbackToken   string
-	notificationURL string
-	httpClient      *http.Client
+	db                *sql.DB
+	auth              map[string]identity
+	midtransServerKey string
+	midtransAPIURL    string
+	notificationURL   string
+	httpClient        *http.Client
 }
 
 type goodsDonation struct {

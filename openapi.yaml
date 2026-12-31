@@ -188,7 +188,7 @@ paths:
           description: Donation is no longer pending
   /money-donations:
     post:
-      summary: Create a money donation and Xendit invoice (donor)
+      summary: Create a money donation and Midtrans Snap transaction (donor)
       requestBody:
         required: true
         content:
@@ -253,28 +253,30 @@ paths:
   /payments/webhook:
     post:
       security: []
-      summary: Xendit payment callback; authenticated by x-callback-token
-      parameters:
-        - in: header
-          name: x-callback-token
-          required: true
-          schema:
-            type: string
+      summary: Midtrans payment notification; verified by signature_key
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [external_id, status]
+              required: [order_id, status_code, gross_amount, signature_key, transaction_status]
               properties:
-                external_id:
+                order_id:
                   type: string
-                status:
+                status_code:
                   type: string
-                  enum: [PAID, EXPIRED]
+                gross_amount:
+                  type: string
+                signature_key:
+                  type: string
+                transaction_status:
+                  type: string
+                  enum: [pending, capture, settlement, expire, cancel, deny]
+                fraud_status:
+                  type: string
       responses:
         '200':
           description: Callback processed or already processed
         '401':
-          description: Invalid callback token
+          description: Invalid Midtrans signature

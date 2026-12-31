@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,9 +34,9 @@ func (a *application) createMoneyDonation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	externalID := "money-donation-" + id
-	invoice, err := a.createXenditInvoice(r.Context(), externalID, input)
+	invoice, err := a.createMidtransTransaction(r.Context(), externalID, input)
 	if err != nil {
-		log.Printf("create Xendit invoice: %v", err)
+		log.Printf("create Midtrans transaction: %v", err)
 		writeError(w, http.StatusBadGateway, "payment provider could not create an invoice")
 		return
 	}
@@ -43,7 +45,7 @@ func (a *application) createMoneyDonation(w http.ResponseWriter, r *http.Request
 (id, donor_id, organization_id, amount, message, external_id, invoice_url, expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 RETURNING `+moneyColumns, id, actor.id, strings.TrimSpace(input.OrganizationID), input.Amount,
-		input.Message, externalID, invoice.InvoiceURL, invoice.ExpiresAt))
+		input.Message, externalID, invoice.RedirectURL, invoice.ExpiresAt))
 	if err != nil {
 		log.Printf("save money donation after invoice creation (external_id=%s): %v", externalID, err)
 		writeError(w, http.StatusInternalServerError, "invoice was created but the donation could not be saved; contact support")
@@ -59,82 +61,89 @@ func (a *application) validateMoneyInput(input createMoneyRequest) error {
 	return nil
 }
 
-type xenditInvoiceRequest struct {
-	ExternalID      string `json:"external_id"`
-	Amount          int64  `json:"amount"`
-	Description     string `json:"description"`
-	InvoiceDuration int    `json:"invoice_duration"`
+type midtransTransactionRequest struct {
+	TransactionDetails struct {
+		OrderID     string `json:"order_id"`
+		GrossAmount int64  `json:"gross_amount"`
+	} `json:"transaction_details"`
+	Expiry struct {
+		StartTime string `json:"start_time"`
+		Unit      string `json:"unit"`
+		Duration  int    `json:"duration"`
+	} `json:"expiry"`
 }
 
-type xenditInvoiceResponse struct {
-	InvoiceURL string    `json:"invoice_url"`
-	ExpiresAt  time.Time `json:"expiry_date"`
+type midtransTransactionResponse struct {
+	RedirectURL string    `json:"redirect_url"`
+	ExpiresAt   time.Time `json:"-"`
 }
 
-func (a *application) createXenditInvoice(ctx context.Context, externalID string, input createMoneyRequest) (xenditInvoiceResponse, error) {
-	payload, err := json.Marshal(xenditInvoiceRequest{
-		ExternalID:      externalID,
-		Amount:          input.Amount,
-		Description:     "Donation to organization " + strings.TrimSpace(input.OrganizationID),
-		InvoiceDuration: 86400,
-	})
+func (a *application) createMidtransTransaction(ctx context.Context, externalID string, input createMoneyRequest) (midtransTransactionResponse, error) {
+	startedAt := time.Now()
+	payload := midtransTransactionRequest{}
+	payload.TransactionDetails.OrderID = externalID
+	payload.TransactionDetails.GrossAmount = input.Amount
+	payload.Expiry.StartTime = startedAt.Format("2006-01-02 15:04:05 -0700")
+	payload.Expiry.Unit = "hour"
+	payload.Expiry.Duration = 24
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return xenditInvoiceResponse{}, fmt.Errorf("encode invoice request: %w", err)
+		return midtransTransactionResponse{}, fmt.Errorf("encode transaction request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.xenditAPIURL+"/v2/invoices", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.midtransAPIURL+"/snap/v1/transactions", bytes.NewReader(body))
 	if err != nil {
-		return xenditInvoiceResponse{}, fmt.Errorf("build invoice request: %w", err)
+		return midtransTransactionResponse{}, fmt.Errorf("build transaction request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.xenditAPIKey+":")))
+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.midtransServerKey+":")))
 	response, err := a.httpClient.Do(req)
 	if err != nil {
-		return xenditInvoiceResponse{}, fmt.Errorf("send invoice request: %w", err)
+		return midtransTransactionResponse{}, fmt.Errorf("send transaction request: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return xenditInvoiceResponse{}, fmt.Errorf("Xendit returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
+		return midtransTransactionResponse{}, fmt.Errorf("Midtrans returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var invoice xenditInvoiceResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&invoice); err != nil {
-		return xenditInvoiceResponse{}, fmt.Errorf("decode invoice response: %w", err)
+	var transaction midtransTransactionResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&transaction); err != nil {
+		return midtransTransactionResponse{}, fmt.Errorf("decode transaction response: %w", err)
 	}
-	if invoice.InvoiceURL == "" || invoice.ExpiresAt.IsZero() {
-		return xenditInvoiceResponse{}, fmt.Errorf("Xendit response omitted invoice_url or expiry_date")
+	if transaction.RedirectURL == "" {
+		return midtransTransactionResponse{}, fmt.Errorf("Midtrans response omitted redirect_url")
 	}
-	return invoice, nil
+	transaction.ExpiresAt = startedAt.Add(24 * time.Hour)
+	return transaction, nil
 }
 
 func (a *application) paymentWebhook(w http.ResponseWriter, r *http.Request) {
-	callbackToken := r.Header.Get("x-callback-token")
-	if subtle.ConstantTimeCompare([]byte(callbackToken), []byte(a.callbackToken)) != 1 {
-		writeError(w, http.StatusUnauthorized, "invalid callback token")
-		return
-	}
 	var event struct {
-		ExternalID string `json:"external_id"`
-		Status     string `json:"status"`
+		OrderID           string `json:"order_id"`
+		StatusCode        string `json:"status_code"`
+		GrossAmount       string `json:"gross_amount"`
+		SignatureKey      string `json:"signature_key"`
+		TransactionStatus string `json:"transaction_status"`
+		FraudStatus       string `json:"fraud_status"`
 	}
 	if !decodeJSON(w, r, &event) {
 		return
 	}
-	if strings.TrimSpace(event.ExternalID) == "" {
-		writeError(w, http.StatusBadRequest, "external_id is required")
+	if strings.TrimSpace(event.OrderID) == "" || strings.TrimSpace(event.StatusCode) == "" ||
+		strings.TrimSpace(event.GrossAmount) == "" || strings.TrimSpace(event.SignatureKey) == "" {
+		writeError(w, http.StatusBadRequest, "order_id, status_code, gross_amount, and signature_key are required")
 		return
 	}
-	var status string
-	switch strings.ToUpper(event.Status) {
-	case "PAID":
-		status = "paid"
-	case "EXPIRED":
-		status = "expired"
-	default:
-		writeError(w, http.StatusBadRequest, "status must be PAID or EXPIRED")
+	if !validMidtransSignature(event.OrderID, event.StatusCode, event.GrossAmount, event.SignatureKey, a.midtransServerKey) {
+		writeError(w, http.StatusUnauthorized, "invalid Midtrans signature")
+		return
+	}
+	status, update := midtransDonationStatus(event.TransactionStatus, event.FraudStatus)
+	if !update {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
 	result, err := a.db.ExecContext(r.Context(), `UPDATE money_donations
-SET status=$1, updated_at=NOW() WHERE external_id=$2 AND status='pending'`, status, event.ExternalID)
+SET status=$1, updated_at=NOW() WHERE external_id=$2 AND status='pending'`, status, event.OrderID)
 	if err != nil {
 		log.Printf("update money donation from payment callback: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not update payment status")
@@ -149,12 +158,32 @@ SET status=$1, updated_at=NOW() WHERE external_id=$2 AND status='pending'`, stat
 	if changed == 0 {
 		var currentStatus string
 		if err := a.db.QueryRowContext(r.Context(), `SELECT status FROM money_donations WHERE external_id=$1`,
-			event.ExternalID).Scan(&currentStatus); err != nil {
+			event.OrderID).Scan(&currentStatus); err != nil {
 			writeError(w, http.StatusNotFound, "donation not found")
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func validMidtransSignature(orderID, statusCode, grossAmount, signature, serverKey string) bool {
+	digest := sha512.Sum512([]byte(orderID + statusCode + grossAmount + serverKey))
+	expected := hex.EncodeToString(digest[:])
+	return subtle.ConstantTimeCompare([]byte(signature), []byte(expected)) == 1
+}
+
+func midtransDonationStatus(transactionStatus, fraudStatus string) (string, bool) {
+	switch transactionStatus {
+	case "settlement":
+		return "paid", true
+	case "capture":
+		if fraudStatus == "accept" {
+			return "paid", true
+		}
+	case "expire":
+		return "expired", true
+	}
+	return "", false
 }
 
 func (a *application) expireMoneyDonations(ctx context.Context) error {
